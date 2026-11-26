@@ -6,13 +6,16 @@ import {
   ensureMonthlyPlaceholders,
   getScheduleStatus,
   isNoServiceSchedule,
+  isGeneratedPlaceholderSchedule,
   partitionNoServiceConversionSelection,
+  getNoServiceEligibilitySummary,
   NO_SERVICE_REASON_MAX_LENGTH
 } from '../utils/scheduleUtils';
 import { formatDateDisplayManila, getManilaTodayString, getManilaDateParts } from '../utils/dateUtils';
 import { resolveScheduleSongTitles } from '../utils/songResolveUtils';
 import { StorageService } from '../services/storage';
 import { useMultiSelect } from '../hooks/useMultiSelect';
+import { useSelectionGestures } from '../hooks/useSelectionGestures';
 import { useOverlay, OverlayLayer } from '../hooks/useOverlay';
 import {
   CalendarDays,
@@ -86,6 +89,7 @@ export interface BulkNoServiceActionResult {
   convertedCount: number;
   skippedNoServiceCount: number;
   skippedPlaceholderCount: number;
+  error?: string;
 }
 
 interface SchedulesViewProps {
@@ -440,7 +444,7 @@ export const SchedulesView: React.FC<SchedulesViewProps> = ({
     setSortOption('date-desc');
   };
 
-  // Multi-select hook (Matching Member Editor pattern)
+  // Multi-select hook (reconciles deleted IDs against authoritative schedules list)
   const {
     selectedIds,
     selectedCount,
@@ -450,12 +454,31 @@ export const SchedulesView: React.FC<SchedulesViewProps> = ({
     isSelected,
     isAllSelected,
     isSomeSelected
-  } = useMultiSelect(filteredSchedules);
+  } = useMultiSelect(filteredSchedules, { masterItems: schedules });
+
+  const isSelectionMode = selectedCount > 0;
+
+  // Bulk "No Service" dialog & focus-management state (NS-02)
+  const [isConfirmNoServiceOpen, setIsConfirmNoServiceOpen] = useState<boolean>(false);
+  const [noServiceTargetIds, setNoServiceTargetIds] = useState<string[]>([]);
+  const [noServiceReasonInput, setNoServiceReasonInput] = useState<string>('');
+  const [noServiceError, setNoServiceError] = useState<string | null>(null);
+  const [isSubmittingNoService, setIsSubmittingNoService] = useState<boolean>(false);
+  const noServiceSubmittingRef = useRef<boolean>(false);
+  const noServiceDialogRef = useRef<HTMLDivElement | null>(null);
+  const noServiceReasonRef = useRef<HTMLTextAreaElement | null>(null);
+  const noServiceTriggerRef = useRef<HTMLButtonElement | null>(null);
+  const previousNoServiceFocusedRef = useRef<HTMLElement | null>(null);
+
+  const { getItemGestureProps } = useSelectionGestures({
+    onToggle: toggleSelect,
+    disabled: isConfirmNoServiceOpen || openRepeatedPopoverId !== null
+  });
 
   // Top Toolbar Action Handlers
   const handleEditSelected = () => {
     if (selectedCount !== 1) return;
-    const selectedSchedule = filteredSchedules.find((s) => selectedIds.has(s.id));
+    const selectedSchedule = schedules.find((s) => selectedIds.has(s.id));
     if (selectedSchedule) {
       onEditSchedule(selectedSchedule);
     }
@@ -463,7 +486,7 @@ export const SchedulesView: React.FC<SchedulesViewProps> = ({
 
   const handleDuplicateSelected = () => {
     if (selectedCount !== 1) return;
-    const selectedSchedule = filteredSchedules.find((s) => selectedIds.has(s.id));
+    const selectedSchedule = schedules.find((s) => selectedIds.has(s.id));
     if (selectedSchedule) {
       onDuplicateSchedule(selectedSchedule);
     }
@@ -481,20 +504,14 @@ export const SchedulesView: React.FC<SchedulesViewProps> = ({
     selectedList.forEach((sch) => onExportPNG(sch));
   };
 
-  // Bulk "No Service" dialog & focus-management state (NS-02)
-  const [isConfirmNoServiceOpen, setIsConfirmNoServiceOpen] = useState<boolean>(false);
-  const [noServiceTargetIds, setNoServiceTargetIds] = useState<string[]>([]);
-  const [noServiceReasonInput, setNoServiceReasonInput] = useState<string>('');
-  const [isSubmittingNoService, setIsSubmittingNoService] = useState<boolean>(false);
-  const noServiceSubmittingRef = useRef<boolean>(false);
-  const noServiceDialogRef = useRef<HTMLDivElement | null>(null);
-  const noServiceReasonRef = useRef<HTMLTextAreaElement | null>(null);
-  const noServiceTriggerRef = useRef<HTMLButtonElement | null>(null);
-  const previousNoServiceFocusedRef = useRef<HTMLElement | null>(null);
-
   const toolbarNoServicePartition = useMemo(
     () => partitionNoServiceConversionSelection(selectedIds, schedules),
     [selectedIds, schedules]
+  );
+
+  const toolbarNoServiceSummary = useMemo(
+    () => getNoServiceEligibilitySummary(toolbarNoServicePartition),
+    [toolbarNoServicePartition]
   );
 
   const dialogNoServicePartition = useMemo(
@@ -515,6 +532,7 @@ export const SchedulesView: React.FC<SchedulesViewProps> = ({
     setIsConfirmNoServiceOpen(false);
     setNoServiceTargetIds([]);
     setNoServiceReasonInput('');
+    setNoServiceError(null);
   }, [isSubmittingNoService]);
 
   const { zIndex: noServiceZIndex, isTopmost: isNoServiceTopmost, isBlocked: isNoServiceBlocked } = useOverlay({
@@ -589,27 +607,46 @@ export const SchedulesView: React.FC<SchedulesViewProps> = ({
     if (!onMarkNoService || toolbarNoServicePartition.eligible.length === 0) return;
     setNoServiceTargetIds(Array.from(selectedIds));
     setNoServiceReasonInput('');
+    setNoServiceError(null);
     setIsConfirmNoServiceOpen(true);
   };
 
   const handleConfirmNoService = () => {
     if (!onMarkNoService || noServiceSubmittingRef.current || isSubmittingNoService) return;
-    const eligibleIds = dialogNoServicePartition.eligible.map((s) => s.id);
-    if (eligibleIds.length === 0) {
-      handleCloseNoServiceModal();
+
+    // Recompute eligibility immediately against the latest schedules list before conversion
+    const freshPartition = partitionNoServiceConversionSelection(noServiceTargetIds, schedules);
+    if (freshPartition.eligible.length === 0) {
+      const summary = getNoServiceEligibilitySummary(freshPartition);
+      setNoServiceError(
+        summary.statusMessage ||
+          'No eligible saved line-ups remain in this selection. Your selection was preserved.'
+      );
       return;
     }
 
     noServiceSubmittingRef.current = true;
     setIsSubmittingNoService(true);
+    setNoServiceError(null);
     try {
       const result = onMarkNoService(noServiceTargetIds, noServiceReasonInput);
       if (result && result.success) {
         setIsConfirmNoServiceOpen(false);
         setNoServiceTargetIds([]);
         setNoServiceReasonInput('');
+        setNoServiceError(null);
         clearSelection();
+      } else {
+        setNoServiceError(
+          result?.error ||
+            'Could not mark selected line-ups as No Service. Your selection has been preserved.'
+        );
       }
+    } catch (err) {
+      console.error('[SchedulesView] Unexpected error while confirming No Service:', err);
+      setNoServiceError(
+        'An unexpected error occurred while saving No Service status. Your selection has been preserved.'
+      );
     } finally {
       noServiceSubmittingRef.current = false;
       setIsSubmittingNoService(false);
@@ -808,151 +845,175 @@ export const SchedulesView: React.FC<SchedulesViewProps> = ({
         </div>
       </div>
 
-      {/* 🌟 Universal Action Buttons Toolbar */}
-      <div
-        data-tour="schedules-bulk-actions"
-        className="sticky top-[73px] sm:top-[77px] z-20 flex flex-wrap items-center justify-between gap-3 p-3 rounded-2xl wwcf-toolbar-sticky shadow-sm transition-all"
-      >
-        <div className="flex items-center gap-3">
-          <label className="inline-flex items-center gap-2 text-xs font-bold text-slate-700 dark:text-slate-300 cursor-pointer select-none">
-            <input
-              type="checkbox"
-              checked={isAllSelected}
-              ref={(el) => {
-                if (el) el.indeterminate = isSomeSelected;
-              }}
-              onChange={() => toggleSelectAll(filteredSchedules)}
-              className="w-4 h-4 rounded border-slate-300 dark:border-slate-600 text-[#1b75bc] focus:ring-[#1b75bc] cursor-pointer"
-            />
-            <span>Select All ({filteredSchedules.length})</span>
-          </label>
+      {/* Live region announcing selection changes cleanly */}
+      <div className="sr-only" aria-live="polite" aria-atomic="true">
+        {isSelectionMode
+          ? `${selectedCount} saved line-up${selectedCount === 1 ? '' : 's'} selected.`
+          : ''}
+      </div>
 
-          {selectedCount > 0 && (
-            <span className="px-2.5 py-1 rounded-full text-xs font-bold bg-[#f0f7fc] dark:bg-[#0f2b44] text-[#1b75bc] dark:text-[#54b0e2] border border-[#1b75bc]/25">
-              {selectedCount} selected
-            </span>
+      {/* Contextual Action Toolbar — completely hidden when 0 items are selected */}
+      {isSelectionMode && (
+        <div
+          data-tour="schedules-bulk-actions"
+          className="sticky top-[73px] sm:top-[77px] z-20 flex flex-col gap-2 p-3 rounded-2xl wwcf-toolbar-sticky wwcf-selection-toolbar shadow-sm"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-center gap-3">
+              <label className="inline-flex items-center gap-2 text-xs font-bold text-slate-700 dark:text-slate-300 cursor-pointer select-none">
+                <input
+                  type="checkbox"
+                  checked={isAllSelected}
+                  ref={(el) => {
+                    if (el) el.indeterminate = isSomeSelected;
+                  }}
+                  onChange={() => toggleSelectAll(filteredSchedules)}
+                  className="w-4 h-4 rounded border-slate-300 dark:border-slate-600 text-[#1b75bc] focus:ring-[#1b75bc] cursor-pointer"
+                />
+                <span>Select All ({filteredSchedules.length})</span>
+              </label>
+
+              <span className="px-2.5 py-1 rounded-full text-xs font-bold tabular-nums bg-[#f0f7fc] dark:bg-[#0f2b44] text-[#1b75bc] dark:text-[#54b0e2] border border-[#1b75bc]/25">
+                {selectedCount} selected
+              </span>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              {selectedCount === 1 && (
+                <>
+                  {/* Edit Line-up Button */}
+                  <button
+                    type="button"
+                    onClick={handleEditSelected}
+                    className="btn-tactile inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-bold rounded-xl border bg-[#1b75bc] hover:bg-[#16629e] text-white border-[#1b75bc] shadow-xs transition-all cursor-pointer select-none min-h-[40px]"
+                    title="Edit selected line-up"
+                  >
+                    <Edit3 className="w-3.5 h-3.5" />
+                    <span>Edit Line-up</span>
+                  </button>
+
+                  {/* Duplicate Line-up Button */}
+                  <button
+                    type="button"
+                    onClick={handleDuplicateSelected}
+                    className="btn-tactile inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-bold rounded-xl border bg-emerald-600 hover:bg-emerald-700 text-white border-emerald-600 shadow-xs transition-all cursor-pointer select-none min-h-[40px]"
+                    title="Duplicate selected line-up"
+                  >
+                    <Copy className="w-3.5 h-3.5" />
+                    <span>Duplicate Line-up</span>
+                  </button>
+                </>
+              )}
+
+              {/* Export PDF Button */}
+              <button
+                type="button"
+                onClick={handleExportPDFSelected}
+                className="btn-tactile inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-bold rounded-xl border bg-[#1b75bc]/10 text-[#1b75bc] dark:text-[#54b0e2] border-[#1b75bc]/30 hover:bg-[#1b75bc]/20 shadow-xs transition-all cursor-pointer select-none min-h-[40px]"
+                title={
+                  selectedCount === 1
+                    ? 'Export selected line-up as PDF'
+                    : `Export ${selectedCount} selected line-ups as PDF`
+                }
+              >
+                <FileDown className="w-3.5 h-3.5" />
+                <span>Export PDF{selectedCount > 1 ? ` (${selectedCount})` : ''}</span>
+              </button>
+
+              {/* Export PNG Button */}
+              <button
+                type="button"
+                onClick={handleExportPNGSelected}
+                className="btn-tactile inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-bold rounded-xl border bg-[#1b75bc]/10 text-[#1b75bc] dark:text-[#54b0e2] border-[#1b75bc]/30 hover:bg-[#1b75bc]/20 shadow-xs transition-all cursor-pointer select-none min-h-[40px]"
+                title={
+                  selectedCount === 1
+                    ? 'Export selected line-up as PNG image'
+                    : `Export ${selectedCount} selected line-ups as PNG`
+                }
+              >
+                <Image className="w-3.5 h-3.5" aria-hidden="true" />
+                <span>Export PNG{selectedCount > 1 ? ` (${selectedCount})` : ''}</span>
+              </button>
+
+              {/* No Service Button (NS-02) */}
+              {onMarkNoService && (
+                <button
+                  ref={noServiceTriggerRef}
+                  type="button"
+                  onClick={handleOpenNoServiceModal}
+                  disabled={!toolbarNoServiceSummary.canMark || isSubmittingNoService}
+                  aria-describedby={
+                    toolbarNoServiceSummary.statusMessage ? 'schedules-no-service-status' : undefined
+                  }
+                  aria-label={
+                    !toolbarNoServiceSummary.canMark
+                      ? toolbarNoServiceSummary.statusMessage || 'No Service unavailable'
+                      : toolbarNoServiceSummary.eligibleCount === 1
+                      ? 'Mark selected saved line-up as No Service'
+                      : `Mark ${toolbarNoServiceSummary.eligibleCount} selected saved line-ups as No Service`
+                  }
+                  title={
+                    !toolbarNoServiceSummary.canMark
+                      ? toolbarNoServiceSummary.statusMessage || 'No Service unavailable'
+                      : toolbarNoServiceSummary.eligibleCount === 1
+                      ? 'Mark selected saved line-up as No Service'
+                      : `Mark ${toolbarNoServiceSummary.eligibleCount} selected saved line-ups as No Service`
+                  }
+                  className="btn-tactile inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-bold rounded-xl border bg-amber-500/15 hover:bg-amber-500/25 text-amber-800 dark:text-amber-300 border-amber-400/60 dark:border-amber-600/60 shadow-xs transition-all cursor-pointer select-none min-h-[40px] disabled:opacity-50 disabled:cursor-not-allowed"
+                >
+                  <Ban className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                  <span>
+                    No Service
+                    {toolbarNoServiceSummary.eligibleCount > 1
+                      ? ` (${toolbarNoServiceSummary.eligibleCount})`
+                      : ''}
+                  </span>
+                </button>
+              )}
+
+              {/* Delete Line-up Button */}
+              <button
+                type="button"
+                onClick={handleDeleteSelected}
+                className="btn-tactile inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-bold rounded-xl border bg-rose-600 hover:bg-rose-700 text-white border-rose-600 shadow-xs transition-all cursor-pointer select-none min-h-[40px]"
+                title={
+                  selectedCount === 1
+                    ? 'Delete selected line-up'
+                    : `Delete ${selectedCount} selected line-ups`
+                }
+              >
+                <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
+                <span>Delete Line-up{selectedCount > 1 ? `s (${selectedCount})` : ''}</span>
+              </button>
+
+              {/* Clear Selection */}
+              <button
+                type="button"
+                onClick={clearSelection}
+                className="text-xs font-semibold text-slate-500 dark:text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 underline cursor-pointer ml-1 px-1.5 py-1"
+              >
+                Clear
+              </button>
+            </div>
+          </div>
+
+          {/* Visible, touch- & screen-reader-accessible No Service eligibility notice */}
+          {onMarkNoService && toolbarNoServiceSummary.statusMessage && (
+            <div
+              id="schedules-no-service-status"
+              role="status"
+              className={`flex items-center gap-2 px-3 py-1.5 rounded-xl text-xs font-medium border ${
+                toolbarNoServiceSummary.canMark
+                  ? 'bg-blue-50/80 dark:bg-blue-950/40 text-blue-800 dark:text-blue-200 border-blue-200/80 dark:border-blue-800/60'
+                  : 'bg-amber-50/90 dark:bg-amber-950/40 text-amber-800 dark:text-amber-200 border-amber-200/80 dark:border-amber-800/60'
+              }`}
+            >
+              <Ban className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+              <span>{toolbarNoServiceSummary.statusMessage}</span>
+            </div>
           )}
         </div>
-
-        {selectedCount > 0 && (
-          <div className="flex flex-wrap items-center gap-2">
-            {selectedCount === 1 && (
-              <>
-                {/* Edit Line-up Button */}
-                <button
-                  type="button"
-                  onClick={handleEditSelected}
-                  className="btn-tactile inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-bold rounded-xl border bg-[#1b75bc] hover:bg-[#16629e] text-white border-[#1b75bc] shadow-xs transition-all cursor-pointer select-none"
-                  title="Edit selected line-up"
-                >
-                  <Edit3 className="w-3.5 h-3.5" />
-                  <span>Edit Line-up</span>
-                </button>
-
-                {/* Duplicate Line-up Button */}
-                <button
-                  type="button"
-                  onClick={handleDuplicateSelected}
-                  className="btn-tactile inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-bold rounded-xl border bg-emerald-600 hover:bg-emerald-700 text-white border-emerald-600 shadow-xs transition-all cursor-pointer select-none"
-                  title="Duplicate selected line-up"
-                >
-                  <Copy className="w-3.5 h-3.5" />
-                  <span>Duplicate Line-up</span>
-                </button>
-              </>
-            )}
-
-            {/* Export PDF Button */}
-            <button
-              type="button"
-              onClick={handleExportPDFSelected}
-              className="btn-tactile inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-bold rounded-xl border bg-[#1b75bc]/10 text-[#1b75bc] dark:text-[#54b0e2] border-[#1b75bc]/30 hover:bg-[#1b75bc]/20 shadow-xs transition-all cursor-pointer select-none"
-              title={
-                selectedCount === 1
-                  ? 'Export selected line-up as PDF'
-                  : `Export ${selectedCount} selected line-ups as PDF`
-              }
-            >
-              <FileDown className="w-3.5 h-3.5" />
-              <span>Export PDF{selectedCount > 1 ? ` (${selectedCount})` : ''}</span>
-            </button>
-
-            {/* Export PNG Button */}
-            <button
-              type="button"
-              onClick={handleExportPNGSelected}
-              className="btn-tactile inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-bold rounded-xl border bg-[#1b75bc]/10 text-[#1b75bc] dark:text-[#54b0e2] border-[#1b75bc]/30 hover:bg-[#1b75bc]/20 shadow-xs transition-all cursor-pointer select-none min-h-[40px]"
-              title={
-                selectedCount === 1
-                  ? 'Export selected line-up as PNG image'
-                  : `Export ${selectedCount} selected line-ups as PNG`
-              }
-            >
-              <Image className="w-3.5 h-3.5" aria-hidden="true" />
-              <span>Export PNG{selectedCount > 1 ? ` (${selectedCount})` : ''}</span>
-            </button>
-
-            {/* No Service Button (NS-02) */}
-            {onMarkNoService && (
-              <button
-                ref={noServiceTriggerRef}
-                type="button"
-                onClick={handleOpenNoServiceModal}
-                disabled={toolbarNoServicePartition.eligible.length === 0 || isSubmittingNoService}
-                aria-label={
-                  toolbarNoServicePartition.eligible.length === 0
-                    ? 'No Service unavailable: selected line-ups are already marked as No Service or are un-saved monthly placeholders'
-                    : toolbarNoServicePartition.eligible.length === 1
-                    ? 'Mark selected saved line-up as No Service'
-                    : `Mark ${toolbarNoServicePartition.eligible.length} selected saved line-ups as No Service`
-                }
-                title={
-                  toolbarNoServicePartition.eligible.length === 0
-                    ? toolbarNoServicePartition.alreadyNoService.length > 0 && toolbarNoServicePartition.placeholders.length === 0
-                      ? 'All selected line-ups are already marked as No Service'
-                      : 'Only saved normal line-ups can be converted to No Service (monthly placeholders cannot be converted here)'
-                    : toolbarNoServicePartition.eligible.length === 1
-                    ? 'Mark selected saved line-up as No Service'
-                    : `Mark ${toolbarNoServicePartition.eligible.length} selected saved line-ups as No Service`
-                }
-                className="btn-tactile inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-bold rounded-xl border bg-amber-500/15 hover:bg-amber-500/25 text-amber-800 dark:text-amber-300 border-amber-400/60 dark:border-amber-600/60 shadow-xs transition-all cursor-pointer select-none min-h-[40px] disabled:opacity-50 disabled:cursor-not-allowed"
-              >
-                <Ban className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-                <span>
-                  No Service
-                  {toolbarNoServicePartition.eligible.length > 1
-                    ? ` (${toolbarNoServicePartition.eligible.length})`
-                    : ''}
-                </span>
-              </button>
-            )}
-
-            {/* Delete Line-up Button */}
-            <button
-              type="button"
-              onClick={handleDeleteSelected}
-              className="btn-tactile inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-bold rounded-xl border bg-rose-600 hover:bg-rose-700 text-white border-rose-600 shadow-xs transition-all cursor-pointer select-none min-h-[40px]"
-              title={
-                selectedCount === 1
-                  ? 'Delete selected line-up'
-                  : `Delete ${selectedCount} selected line-ups`
-              }
-            >
-              <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
-              <span>Delete Line-up{selectedCount > 1 ? `s (${selectedCount})` : ''}</span>
-            </button>
-
-            {/* Clear Selection */}
-            <button
-              type="button"
-              onClick={clearSelection}
-              className="text-[11px] font-semibold text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 underline cursor-pointer ml-1"
-            >
-              Clear
-            </button>
-          </div>
-        )}
-      </div>
+      )}
 
       {/* Schedules List / Table */}
       <div className="p-6 rounded-2xl wwcf-glass-card shadow-xs overflow-hidden">
@@ -985,7 +1046,9 @@ export const SchedulesView: React.FC<SchedulesViewProps> = ({
             <table className="w-full text-left text-xs border-collapse">
               <thead>
                 <tr className="border-b border-slate-100 dark:border-white/10 text-xs font-bold text-slate-500 dark:text-slate-400 uppercase tracking-wider bg-slate-50/80 dark:bg-black/60">
-                  <th className="py-3.5 px-3 w-10 text-center" aria-label="Row selection"></th>
+                  {isSelectionMode && (
+                    <th className="py-3.5 px-3 w-10 text-center" aria-label="Row selection"></th>
+                  )}
                   <th className="py-3.5 px-4">Date</th>
                   <th className="py-3.5 px-4">Service</th>
                   <th className="py-3.5 px-4 min-w-[240px]">Songs</th>
@@ -1004,33 +1067,57 @@ export const SchedulesView: React.FC<SchedulesViewProps> = ({
                     .join(', ');
                   const status = getScheduleStatus(schedule);
                   const repeatedSongs = status === 'populated' ? getScheduleRepeatedSongs(schedule, schedules, allSongs) : [];
+                  const isPlaceholder = isGeneratedPlaceholderSchedule(schedule);
                   const isEmpty = status === 'empty';
                   const isNoService = status === 'no_service';
 
                   return (
                     <tr
                       key={schedule.id}
+                      {...getItemGestureProps(schedule.id, idx)}
                       className={`transition-colors ${
                         selected
-                          ? 'bg-[#1b75bc]/10 dark:bg-[#1b75bc]/20'
+                          ? 'bg-[#1b75bc]/10 dark:bg-[#1b75bc]/20 ring-1 ring-inset ring-[#1b75bc]/35 dark:ring-[#54b0e2]/40'
                           : 'hover:bg-slate-50/60 dark:hover:bg-white/5'
                       }`}
                     >
-                      <td className="py-4 px-3 text-center">
-                        <input
-                          type="checkbox"
-                          checked={selected}
-                          aria-label={`Select ${schedule.serviceType} lineup on ${schedule.serviceDate}`}
-                          onChange={(e) => toggleSelect(schedule.id, idx, e)}
-                          className="w-4 h-4 rounded border-slate-300 dark:border-slate-600 text-[#1b75bc] focus:ring-[#1b75bc] cursor-pointer"
-                        />
-                      </td>
+                      {isSelectionMode && (
+                        <td className="py-4 px-3 w-10 text-center">
+                          <input
+                            type="checkbox"
+                            checked={selected}
+                            aria-label={`Select ${schedule.serviceType} lineup on ${schedule.serviceDate}`}
+                            onChange={(e) => toggleSelect(schedule.id, idx, e)}
+                            className="w-4 h-4 rounded border-slate-300 dark:border-slate-600 text-[#1b75bc] focus:ring-[#1b75bc] cursor-pointer"
+                          />
+                        </td>
+                      )}
                       <td className="py-4 px-4 whitespace-nowrap">
-                        <div className="font-bold text-sm text-slate-900 dark:text-slate-100">
-                          {formatDateDisplayManila(schedule.serviceDate)}
-                        </div>
-                        <div className="text-xs text-slate-500 dark:text-slate-400 font-mono font-medium">
-                          {schedule.serviceDate}
+                        <div className="flex items-start gap-2">
+                          {!isSelectionMode && (
+                            <span className="sr-only focus-within:not-sr-only focus-within:inline-flex focus-within:items-center focus-within:mt-0.5">
+                              <input
+                                type="checkbox"
+                                checked={selected}
+                                aria-label={`Select ${schedule.serviceType} lineup on ${schedule.serviceDate}`}
+                                onChange={(e) => toggleSelect(schedule.id, idx, e)}
+                                className="w-4 h-4 rounded border-slate-300 dark:border-slate-600 text-[#1b75bc] focus:ring-2 focus:ring-[#1b75bc] cursor-pointer"
+                              />
+                            </span>
+                          )}
+                          <div>
+                            <div className="font-bold text-sm text-slate-900 dark:text-slate-100 flex items-center gap-2">
+                              <span>{formatDateDisplayManila(schedule.serviceDate)}</span>
+                              {selected && (
+                                <span className="inline-flex items-center px-1.5 py-0.5 rounded-md text-[10px] font-bold uppercase tracking-wide bg-[#1b75bc]/15 dark:bg-[#54b0e2]/20 text-[#1b75bc] dark:text-[#54b0e2] border border-[#1b75bc]/30">
+                                  Selected
+                                </span>
+                              )}
+                            </div>
+                            <div className="text-xs text-slate-500 dark:text-slate-400 font-mono font-medium">
+                              {schedule.serviceDate}
+                            </div>
+                          </div>
                         </div>
                       </td>
                       <td className="py-4 px-4 whitespace-nowrap">
@@ -1046,7 +1133,17 @@ export const SchedulesView: React.FC<SchedulesViewProps> = ({
                             </span>
                           )}
 
-                          {isEmpty && (
+                          {isPlaceholder && !isNoService && (
+                            <span
+                              className="inline-flex items-center gap-1.5 px-2.5 py-0.5 text-xs font-semibold rounded-md bg-slate-100 dark:bg-white/[0.06] text-slate-700 dark:text-slate-300 border border-slate-300/80 dark:border-white/15"
+                              title="Auto-generated monthly placeholder — open and save in Scheduler before marking No Service here"
+                            >
+                              <span className="w-1.5 h-1.5 rounded-full bg-slate-400 dark:bg-slate-500" />
+                              <span>Monthly Placeholder • Save first</span>
+                            </span>
+                          )}
+
+                          {!isPlaceholder && isEmpty && (
                             <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 text-xs font-bold uppercase tracking-wider rounded-md bg-amber-100 dark:bg-amber-950 text-amber-800 dark:text-amber-300 border border-amber-300 dark:border-amber-800">
                               <span className="w-1.5 h-1.5 rounded-full bg-amber-500" />
                               <span>Empty • Needs Planning</span>
@@ -1076,6 +1173,7 @@ export const SchedulesView: React.FC<SchedulesViewProps> = ({
 
                               {openRepeatedPopoverId === schedule.id && (
                                 <div
+                                  data-selection-ignore="true"
                                   className="absolute left-0 top-full mt-1.5 w-80 p-3.5 bg-white dark:bg-slate-900 border border-amber-200 dark:border-amber-800 rounded-xl shadow-xl z-40 text-left text-xs space-y-2.5 animate-in fade-in zoom-in-95 duration-150"
                                   onClick={(e) => e.stopPropagation()}
                                 >
@@ -1307,7 +1405,10 @@ export const SchedulesView: React.FC<SchedulesViewProps> = ({
                     maxLength={NO_SERVICE_REASON_MAX_LENGTH}
                     value={noServiceReasonInput}
                     disabled={isSubmittingNoService}
-                    onChange={(e) => setNoServiceReasonInput(e.target.value)}
+                    onChange={(e) => {
+                      setNoServiceReasonInput(e.target.value);
+                      if (noServiceError) setNoServiceError(null);
+                    }}
                     placeholder="e.g., Church Anniversary Combined Service, Camp Retreat, Holiday Break..."
                     className="w-full px-3.5 py-2 text-xs sm:text-sm rounded-xl border border-slate-300 dark:border-white/15 bg-white dark:bg-black text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:ring-2 focus:ring-[#1b75bc]/40 focus:border-[#1b75bc] outline-none resize-none disabled:opacity-60"
                   />
@@ -1317,6 +1418,18 @@ export const SchedulesView: React.FC<SchedulesViewProps> = ({
                       : 'Leave blank to save without a reason notice.'}
                   </p>
                 </div>
+
+                {/* Inline actionable error alert inside modal */}
+                {noServiceError && (
+                  <div
+                    role="alert"
+                    aria-live="assertive"
+                    className="flex items-start gap-2 px-3.5 py-2.5 rounded-xl bg-rose-50 dark:bg-rose-950/60 border border-rose-300 dark:border-rose-800 text-xs font-medium text-rose-800 dark:text-rose-200"
+                  >
+                    <AlertTriangle className="w-4 h-4 shrink-0 text-rose-600 dark:text-rose-400 mt-0.5" aria-hidden="true" />
+                    <span>{noServiceError}</span>
+                  </div>
+                )}
               </div>
 
               {/* Modal Footer */}

@@ -11,6 +11,7 @@ import {
 } from '../types';
 import { StorageService } from '../services/storage';
 import { useMultiSelect } from '../hooks/useMultiSelect';
+import { useSelectionGestures } from '../hooks/useSelectionGestures';
 import { Modal } from './Modal';
 import { useOverlay, OverlayLayer } from '../hooks/useOverlay';
 import {
@@ -544,7 +545,7 @@ export const MemberEditorView: React.FC<MemberEditorViewProps> = ({
   // Filter & Sort Pipeline
   const filteredMembers = filterAndSortMembers(members, searchQuery, filterLabels, sortOption, statusFilter);
 
-  // Multi-select hook
+  // Multi-select hook (reconciles deleted IDs against authoritative members list)
   const {
     selectedIds,
     selectedCount,
@@ -554,7 +555,21 @@ export const MemberEditorView: React.FC<MemberEditorViewProps> = ({
     isSelected,
     isAllSelected,
     isSomeSelected
-  } = useMultiSelect(filteredMembers);
+  } = useMultiSelect(filteredMembers, { masterItems: members });
+
+  const isSelectionMode = selectedCount > 0;
+
+  const isAnyMemberModalOpen =
+    isMemberDialogOpen ||
+    isDisciplinaryOpen ||
+    isExactDuplicateOpen ||
+    isSimilarMatchOpen ||
+    bulkDeleteConfig.isOpen;
+
+  const { getItemGestureProps } = useSelectionGestures({
+    onToggle: toggleSelect,
+    disabled: isAnyMemberModalOpen
+  });
 
   const handleRequestDelete = (targets: Member[]) => {
     if (targets.length === 0) return;
@@ -804,33 +819,38 @@ export const MemberEditorView: React.FC<MemberEditorViewProps> = ({
             </div>
           </div>
 
-          {/* 🌟 Universal Action Buttons Toolbar */}
-          <div
-            data-tour="member-bulk-actions"
-            className="sticky top-[73px] sm:top-[77px] z-20 flex flex-wrap items-center justify-between gap-3 p-3 rounded-2xl wwcf-toolbar-sticky shadow-sm transition-all"
-          >
-            <div className="flex items-center gap-3">
-              <label className="inline-flex items-center gap-2 text-xs font-bold text-slate-700 dark:text-slate-300 cursor-pointer select-none">
-                <input
-                  type="checkbox"
-                  checked={isAllSelected}
-                  ref={(el) => {
-                    if (el) el.indeterminate = isSomeSelected;
-                  }}
-                  onChange={() => toggleSelectAll(filteredMembers)}
-                  className="w-4 h-4 rounded border-slate-300 dark:border-slate-600 text-[#1b75bc] focus:ring-[#1b75bc] accent-[#1b75bc] cursor-pointer"
-                />
-                <span>Select All ({filteredMembers.length})</span>
-              </label>
+          {/* Live region announcing selection changes cleanly */}
+          <div className="sr-only" aria-live="polite" aria-atomic="true">
+            {isSelectionMode
+              ? `${selectedCount} member${selectedCount === 1 ? '' : 's'} selected.`
+              : ''}
+          </div>
 
-              {selectedCount > 0 && (
+          {/* Contextual Bulk Action Toolbar — completely hidden when 0 members are selected */}
+          {isSelectionMode && (
+            <div
+              data-tour="member-bulk-actions"
+              className="sticky top-[73px] sm:top-[77px] z-20 flex flex-wrap items-center justify-between gap-3 p-3 rounded-2xl wwcf-toolbar-sticky wwcf-selection-toolbar shadow-sm"
+            >
+              <div className="flex items-center gap-3">
+                <label className="inline-flex items-center gap-2 text-xs font-bold text-slate-700 dark:text-slate-300 cursor-pointer select-none">
+                  <input
+                    type="checkbox"
+                    checked={isAllSelected}
+                    ref={(el) => {
+                      if (el) el.indeterminate = isSomeSelected;
+                    }}
+                    onChange={() => toggleSelectAll(filteredMembers)}
+                    className="w-4 h-4 rounded border-slate-300 dark:border-slate-600 text-[#1b75bc] focus:ring-[#1b75bc] accent-[#1b75bc] cursor-pointer"
+                  />
+                  <span>Select All ({filteredMembers.length})</span>
+                </label>
+
                 <span className="px-2.5 py-1 rounded-full text-xs font-bold tabular-nums bg-[#f0f7fc] dark:bg-[#0f2b44] text-[#1b75bc] dark:text-[#54b0e2] border border-[#1b75bc]/25 dark:border-[#54b0e2]/25">
                   {selectedCount} selected
                 </span>
-              )}
-            </div>
+              </div>
 
-            {selectedCount > 0 && (
               <div className="flex flex-wrap items-center gap-2">
                 {selectedCount === 1 && (
                   /* Edit Member Button */
@@ -842,7 +862,7 @@ export const MemberEditorView: React.FC<MemberEditorViewProps> = ({
                         handleEditClick(selectedMembers[0]);
                       }
                     }}
-                    className="btn-tactile inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-bold rounded-xl border bg-[#1b75bc] hover:bg-[#165d97] text-white border-[#1b75bc] shadow-xs transition-all cursor-pointer select-none"
+                    className="btn-tactile inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-bold rounded-xl border bg-[#1b75bc] hover:bg-[#165d97] text-white border-[#1b75bc] shadow-xs transition-all cursor-pointer select-none min-h-[40px]"
                     title="Edit selected member"
                   >
                     <Edit3 className="w-3.5 h-3.5" />
@@ -859,7 +879,7 @@ export const MemberEditorView: React.FC<MemberEditorViewProps> = ({
                       handleOpenDisciplinaryModal(selectedMembers);
                     }
                   }}
-                  className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-bold rounded-lg border bg-amber-500 hover:bg-amber-600 text-white border-amber-500 shadow-xs transition-all cursor-pointer select-none btn-press-feedback"
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-bold rounded-lg border bg-amber-500 hover:bg-amber-600 text-white border-amber-500 shadow-xs transition-all cursor-pointer select-none btn-press-feedback min-h-[40px]"
                   title={
                     selectedCount === 1
                       ? 'Manage Disciplinary Action'
@@ -879,7 +899,7 @@ export const MemberEditorView: React.FC<MemberEditorViewProps> = ({
                       handleRequestDelete(selectedMembers);
                     }
                   }}
-                  className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-bold rounded-lg border bg-rose-600 hover:bg-rose-700 text-white border-rose-600 shadow-xs transition-all cursor-pointer select-none btn-press-feedback"
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-bold rounded-lg border bg-rose-600 hover:bg-rose-700 text-white border-rose-600 shadow-xs transition-all cursor-pointer select-none btn-press-feedback min-h-[40px]"
                   title={
                     selectedCount === 1
                       ? 'Delete selected member'
@@ -894,13 +914,13 @@ export const MemberEditorView: React.FC<MemberEditorViewProps> = ({
                 <button
                   type="button"
                   onClick={clearSelection}
-                  className="text-[11px] font-semibold text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 underline cursor-pointer ml-1"
+                  className="text-xs font-semibold text-slate-500 dark:text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 underline cursor-pointer ml-1 px-1.5 py-1"
                 >
                   Clear
                 </button>
               </div>
-            )}
-          </div>
+            </div>
+          )}
 
           <div className="p-5 sm:p-6 rounded-2xl wwcf-glass-card shadow-xs overflow-hidden">
             {filteredMembers.length === 0 ? (
@@ -924,9 +944,12 @@ export const MemberEditorView: React.FC<MemberEditorViewProps> = ({
                 <table className="w-full text-left text-xs border-collapse">
                   <thead>
                     <tr className="border-b border-slate-100 dark:border-white/10 text-xs font-bold text-slate-500 dark:text-slate-400 uppercase tracking-wider bg-slate-50/80 dark:bg-black/60">
-                      <th className="py-3 px-3 w-8" aria-label="Row selection"></th>
+                      {isSelectionMode && (
+                        <th className="py-3 px-3 w-10 text-center" aria-label="Row selection"></th>
+                      )}
                       <th className="py-3 px-4">Member Name</th>
                       <th className="py-3 px-4">Assigned Ministry Roles</th>
+                      <th className="py-3 px-4 text-right">Actions</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100 dark:divide-white/5">
@@ -937,40 +960,59 @@ export const MemberEditorView: React.FC<MemberEditorViewProps> = ({
                       return (
                         <tr
                           key={member.id}
-                          onClick={(e) => {
-                            if ((e.target as HTMLElement).tagName !== 'INPUT') {
-                              toggleSelect(member.id, idx, e);
-                            }
-                          }}
-                          onDoubleClick={() => handleEditClick(member)}
-                          className={`transition-colors cursor-pointer ${
+                          {...getItemGestureProps(member.id, idx)}
+                          className={`transition-colors ${
                             selected
-                              ? 'bg-[#1b75bc]/10 dark:bg-[#1b75bc]/20'
+                              ? 'bg-[#1b75bc]/10 dark:bg-[#1b75bc]/20 ring-1 ring-inset ring-[#1b75bc]/35 dark:ring-[#54b0e2]/40'
                               : 'hover:bg-slate-50/60 dark:hover:bg-white/5'
                           }`}
                         >
-                          <td className="py-3.5 px-3 w-8">
-                            <input
-                              type="checkbox"
-                              checked={selected}
-                              onChange={(e) => toggleSelect(member.id, idx, e)}
-                              className="w-4 h-4 rounded border-slate-300 dark:border-slate-600 text-[#1b75bc] focus:ring-[#1b75bc] cursor-pointer"
-                            />
-                          </td>
+                          {isSelectionMode && (
+                            <td className="py-3.5 px-3 w-10 text-center">
+                              <input
+                                type="checkbox"
+                                checked={selected}
+                                aria-label={`Select member ${member.name}`}
+                                onChange={(e) => toggleSelect(member.id, idx, e)}
+                                className="w-4 h-4 rounded border-slate-300 dark:border-slate-600 text-[#1b75bc] focus:ring-[#1b75bc] cursor-pointer"
+                              />
+                            </td>
+                          )}
                           <td className="py-3.5 px-4 font-bold text-sm text-slate-900 dark:text-slate-100 whitespace-nowrap">
-                            <div className="flex flex-col items-start gap-1">
-                              <span>{member.name}</span>
-                              {isDisciplinary && (
-                                <div className="inline-flex items-center gap-1.5 px-2.5 py-0.5 text-xs font-bold rounded-md bg-rose-50 dark:bg-rose-950/80 text-rose-700 dark:text-rose-300 border border-rose-200 dark:border-rose-800">
-                                  <span className="w-1.5 h-1.5 rounded-full bg-rose-500" />
-                                  <span>Disciplinary Action</span>
-                                  {member.disciplinaryAction?.endDate && (
-                                    <span className="text-rose-500 dark:text-rose-400 font-medium">
-                                      • Ends: {member.disciplinaryAction.endDate}
+                            <div className="flex items-start gap-2">
+                              {!isSelectionMode && (
+                                <span className="sr-only focus-within:not-sr-only focus-within:inline-flex focus-within:items-center focus-within:mt-0.5">
+                                  <input
+                                    type="checkbox"
+                                    checked={selected}
+                                    aria-label={`Select member ${member.name}`}
+                                    onChange={(e) => toggleSelect(member.id, idx, e)}
+                                    className="w-4 h-4 rounded border-slate-300 dark:border-slate-600 text-[#1b75bc] focus:ring-2 focus:ring-[#1b75bc] cursor-pointer"
+                                  />
+                                </span>
+                              )}
+                              <div className="flex flex-col items-start gap-1">
+                                <div className="flex items-center gap-2">
+                                  <span>{member.name}</span>
+                                  {selected && (
+                                    <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md text-[10px] font-bold uppercase tracking-wide bg-[#1b75bc]/15 dark:bg-[#54b0e2]/20 text-[#1b75bc] dark:text-[#54b0e2] border border-[#1b75bc]/30">
+                                      <Check className="w-2.5 h-2.5" aria-hidden="true" />
+                                      <span>Selected</span>
                                     </span>
                                   )}
                                 </div>
-                              )}
+                                {isDisciplinary && (
+                                  <div className="inline-flex items-center gap-1.5 px-2.5 py-0.5 text-xs font-bold rounded-md bg-rose-50 dark:bg-rose-950/80 text-rose-700 dark:text-rose-300 border border-rose-200 dark:border-rose-800">
+                                    <span className="w-1.5 h-1.5 rounded-full bg-rose-500" />
+                                    <span>Disciplinary Action</span>
+                                    {member.disciplinaryAction?.endDate && (
+                                      <span className="text-rose-500 dark:text-rose-400 font-medium">
+                                        • Ends: {member.disciplinaryAction.endDate}
+                                      </span>
+                                    )}
+                                  </div>
+                                )}
+                              </div>
                             </div>
                           </td>
                           <td className="py-3.5 px-4">
@@ -984,6 +1026,20 @@ export const MemberEditorView: React.FC<MemberEditorViewProps> = ({
                                 </span>
                               ))}
                             </div>
+                          </td>
+                          <td className="py-3.5 px-4 text-right whitespace-nowrap">
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                handleEditClick(member);
+                              }}
+                              aria-label={`Edit ${member.name}`}
+                              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-semibold rounded-lg border border-slate-200 dark:border-white/15 bg-white dark:bg-white/5 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-white/10 hover:border-[#1b75bc]/40 hover:text-[#1b75bc] dark:hover:text-[#54b0e2] transition-colors cursor-pointer min-h-[34px] focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-[#1b75bc]"
+                            >
+                              <Edit3 className="w-3.5 h-3.5" aria-hidden="true" />
+                              <span>Edit</span>
+                            </button>
                           </td>
                         </tr>
                       );

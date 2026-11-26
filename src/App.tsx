@@ -709,13 +709,15 @@ export default function App() {
     convertedCount: number;
     skippedNoServiceCount: number;
     skippedPlaceholderCount: number;
+    error?: string;
   } => {
     if (!ids || ids.length === 0) {
       return {
         success: false,
         convertedCount: 0,
         skippedNoServiceCount: 0,
-        skippedPlaceholderCount: 0
+        skippedPlaceholderCount: 0,
+        error: 'No schedules were selected.'
       };
     }
 
@@ -730,17 +732,20 @@ export default function App() {
       if (conversion.skippedPlaceholderCount > 0) {
         skippedNotes.push(`${conversion.skippedPlaceholderCount} un-saved monthly placeholder${conversion.skippedPlaceholderCount === 1 ? '' : 's'}`);
       }
-      showToast(
+      if (conversion.missingCount > 0) {
+        skippedNotes.push(`${conversion.missingCount} record${conversion.missingCount === 1 ? '' : 's'} no longer exist`);
+      }
+      const message =
         skippedNotes.length > 0
           ? `No saved line-ups were converted (${skippedNotes.join(', ')}).`
-          : 'No eligible saved line-ups were found to mark as No Service.',
-        'info'
-      );
+          : 'No eligible saved line-ups were found to mark as No Service.';
+      showToast(message, 'info');
       return {
         success: false,
         convertedCount: 0,
         skippedNoServiceCount: conversion.skippedNoServiceCount,
-        skippedPlaceholderCount: conversion.skippedPlaceholderCount
+        skippedPlaceholderCount: conversion.skippedPlaceholderCount,
+        error: message
       };
     }
 
@@ -749,12 +754,14 @@ export default function App() {
       StorageService.saveSchedulesChecked(nextSchedules);
     } catch (err) {
       console.error('[App] Failed to mark selected schedules as No Service:', err);
-      showToast('Could not mark selected line-ups as No Service. Browser storage may be full.', 'danger');
+      const storageErrMsg = 'Could not mark selected line-ups as No Service. Browser storage may be full or unavailable.';
+      showToast(storageErrMsg, 'danger');
       return {
         success: false,
         convertedCount: 0,
         skippedNoServiceCount: conversion.skippedNoServiceCount,
-        skippedPlaceholderCount: conversion.skippedPlaceholderCount
+        skippedPlaceholderCount: conversion.skippedPlaceholderCount,
+        error: storageErrMsg
       };
     }
 

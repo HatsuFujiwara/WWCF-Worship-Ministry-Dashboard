@@ -215,6 +215,100 @@ export function applyBulkNoServiceConversion(
   };
 }
 
+export interface NoServiceEligibilitySummary {
+  canMark: boolean;
+  eligibleCount: number;
+  skippedNoServiceCount: number;
+  skippedPlaceholderCount: number;
+  missingCount: number;
+  statusMessage: string | null;
+}
+
+/**
+ * Produces a concise, user-facing explanation of No Service eligibility for the current
+ * selection so disabled/mixed states never rely solely on hover tooltips.
+ */
+export function getNoServiceEligibilitySummary(
+  partition: NoServiceSelectionPartition
+): NoServiceEligibilitySummary {
+  const eligibleCount = partition.eligible.length;
+  const skippedNoServiceCount = partition.alreadyNoService.length;
+  const skippedPlaceholderCount = partition.placeholders.length;
+  const missingCount = partition.missingCount;
+  const totalSelected = eligibleCount + skippedNoServiceCount + skippedPlaceholderCount + missingCount;
+
+  if (totalSelected === 0) {
+    return {
+      canMark: false,
+      eligibleCount: 0,
+      skippedNoServiceCount: 0,
+      skippedPlaceholderCount: 0,
+      missingCount: 0,
+      statusMessage: null
+    };
+  }
+
+  if (eligibleCount === 0) {
+    const reasons: string[] = [];
+    if (skippedNoServiceCount > 0) {
+      reasons.push(
+        skippedNoServiceCount === 1 && totalSelected === 1
+          ? 'already marked No Service'
+          : `${skippedNoServiceCount} already marked No Service`
+      );
+    }
+    if (skippedPlaceholderCount > 0) {
+      reasons.push(
+        skippedPlaceholderCount === 1 && totalSelected === 1
+          ? 'generated monthly placeholder — open & save it first'
+          : `${skippedPlaceholderCount} generated monthly placeholder${skippedPlaceholderCount === 1 ? '' : 's'} (save first)`
+      );
+    }
+    if (missingCount > 0) {
+      reasons.push(
+        missingCount === 1 && totalSelected === 1
+          ? 'selected record no longer exists'
+          : `${missingCount} selected record${missingCount === 1 ? '' : 's'} no longer exist`
+      );
+    }
+
+    return {
+      canMark: false,
+      eligibleCount: 0,
+      skippedNoServiceCount,
+      skippedPlaceholderCount,
+      missingCount,
+      statusMessage:
+        reasons.length > 0
+          ? `No Service unavailable: ${reasons.join('; ')}.`
+          : 'No Service unavailable for the current selection.'
+    };
+  }
+
+  const skippedParts: string[] = [];
+  if (skippedNoServiceCount > 0) {
+    skippedParts.push(`${skippedNoServiceCount} already No Service`);
+  }
+  if (skippedPlaceholderCount > 0) {
+    skippedParts.push(`${skippedPlaceholderCount} monthly placeholder${skippedPlaceholderCount === 1 ? '' : 's'}`);
+  }
+  if (missingCount > 0) {
+    skippedParts.push(`${missingCount} missing`);
+  }
+
+  return {
+    canMark: true,
+    eligibleCount,
+    skippedNoServiceCount,
+    skippedPlaceholderCount,
+    missingCount,
+    statusMessage:
+      skippedParts.length > 0
+        ? `Will convert ${eligibleCount} saved line-up${eligibleCount === 1 ? '' : 's'}; skips ${skippedParts.join(', ')}.`
+        : null
+  };
+}
+
 export function getPreviousMonthString(ym: string): string {
   const [yearStr, monthStr] = ym.split('-');
   let year = parseInt(yearStr, 10);

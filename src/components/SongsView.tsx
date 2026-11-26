@@ -19,6 +19,7 @@ import {
 import { CHART_INSTRUMENT_LABELS } from '../utils/chordChartUtils';
 import { buildYouTubeTimestampUrl, formatMarkerTimestamp } from '../utils/videoMarkerUtils';
 import { useMultiSelect } from '../hooks/useMultiSelect';
+import { useSelectionGestures } from '../hooks/useSelectionGestures';
 import { SongFormModal } from './SongFormModal';
 import { SmartSongImportModal } from './SmartSongImportModal';
 import { SongFamilyModal } from './SongFamilyModal';
@@ -420,7 +421,7 @@ export const SongsView: React.FC<SongsViewProps> = ({
     return titleA.localeCompare(titleB);
   });
 
-  // Multi-select hook
+  // Multi-select hook (reconciles deleted IDs against authoritative songs list)
   const {
     selectedIds,
     selectedCount,
@@ -430,7 +431,29 @@ export const SongsView: React.FC<SongsViewProps> = ({
     isSelected,
     isAllSelected,
     isSomeSelected
-  } = useMultiSelect(sortedSongs);
+  } = useMultiSelect(sortedSongs, { masterItems: songs });
+
+  const isSelectionMode = selectedCount > 0;
+
+  const isAnySongModalOpen =
+    isModalOpen ||
+    isSmartImportOpen ||
+    isFamilyModalOpen ||
+    isSuggestionsModalOpen ||
+    isSongFamiliesModalOpen ||
+    isFamiliarityModalOpen ||
+    isMetadataModalOpen ||
+    isBulkMetadataModalOpen ||
+    isSameNameModalOpen ||
+    bulkDeleteConfig.isOpen ||
+    bulkCategoryConfig.isOpen ||
+    Boolean(lyricsPreviewSong) ||
+    Boolean(chartPreviewSong);
+
+  const { getItemGestureProps } = useSelectionGestures({
+    onToggle: toggleSelect,
+    disabled: isAnySongModalOpen
+  });
 
   const handleRequestDelete = (targets: Song[]) => {
     if (targets.length === 0) return;
@@ -922,33 +945,38 @@ export const SongsView: React.FC<SongsViewProps> = ({
         </div>
       </div>
 
-      {/* Bulk Actions & Selection Bar */}
-      <div
-        data-tour="song-bulk-actions"
-        className="sticky top-[73px] sm:top-[77px] z-20 flex flex-wrap items-center justify-between gap-3 p-3 rounded-2xl wwcf-toolbar-sticky shadow-sm transition-all"
-      >
-        <div className="flex items-center gap-3">
-          <label className="inline-flex items-center gap-2 text-xs font-bold text-slate-700 dark:text-slate-300 cursor-pointer select-none">
-            <input
-              type="checkbox"
-              checked={isAllSelected}
-              ref={(el) => {
-                if (el) el.indeterminate = isSomeSelected;
-              }}
-              onChange={() => toggleSelectAll(sortedSongs)}
-              className="w-4 h-4 rounded border-slate-300 dark:border-slate-600 text-[#1b75bc] focus:ring-[#1b75bc] cursor-pointer"
-            />
-            <span>Select All ({sortedSongs.length})</span>
-          </label>
+      {/* Live region announcing selection changes cleanly */}
+      <div className="sr-only" aria-live="polite" aria-atomic="true">
+        {isSelectionMode
+          ? `${selectedCount} song${selectedCount === 1 ? '' : 's'} selected.`
+          : ''}
+      </div>
 
-          {selectedCount > 0 && (
-            <span className="px-2.5 py-1 rounded-full text-xs font-bold bg-[#f0f7fc] dark:bg-[#0f2b44] text-[#1b75bc] dark:text-[#54b0e2] border border-[#1b75bc]/25">
+      {/* Contextual Bulk Actions & Selection Bar — completely hidden when 0 songs are selected */}
+      {isSelectionMode && (
+        <div
+          data-tour="song-bulk-actions"
+          className="sticky top-[73px] sm:top-[77px] z-20 flex flex-wrap items-center justify-between gap-3 p-3 rounded-2xl wwcf-toolbar-sticky wwcf-selection-toolbar shadow-sm"
+        >
+          <div className="flex items-center gap-3">
+            <label className="inline-flex items-center gap-2 text-xs font-bold text-slate-700 dark:text-slate-300 cursor-pointer select-none">
+              <input
+                type="checkbox"
+                checked={isAllSelected}
+                ref={(el) => {
+                  if (el) el.indeterminate = isSomeSelected;
+                }}
+                onChange={() => toggleSelectAll(sortedSongs)}
+                className="w-4 h-4 rounded border-slate-300 dark:border-slate-600 text-[#1b75bc] focus:ring-[#1b75bc] cursor-pointer"
+              />
+              <span>Select All ({sortedSongs.length})</span>
+            </label>
+
+            <span className="px-2.5 py-1 rounded-full text-xs font-bold tabular-nums bg-[#f0f7fc] dark:bg-[#0f2b44] text-[#1b75bc] dark:text-[#54b0e2] border border-[#1b75bc]/25">
               {selectedCount} selected
             </span>
-          )}
-        </div>
+          </div>
 
-        {selectedCount > 0 && (
           <div className="flex flex-wrap items-center gap-2">
             {selectedCount === 1 && (
               <>
@@ -1000,6 +1028,7 @@ export const SongsView: React.FC<SongsViewProps> = ({
             </button>
 
             <button
+              type="button"
               onClick={() => handleRequestBulkCategoryChange('praise')}
               className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold text-emerald-700 dark:text-emerald-300 bg-emerald-50 dark:bg-emerald-950/80 hover:bg-emerald-100 dark:hover:bg-emerald-900/60 border border-emerald-200 dark:border-emerald-800 rounded-lg transition-colors cursor-pointer shadow-xs"
             >
@@ -1008,6 +1037,7 @@ export const SongsView: React.FC<SongsViewProps> = ({
             </button>
 
             <button
+              type="button"
               onClick={() => handleRequestBulkCategoryChange('worship')}
               className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold text-[#1b75bc] dark:text-[#54b0e2] bg-[#f0f7fc] dark:bg-[#0f2b44] hover:bg-[#1b75bc]/15 border border-[#1b75bc]/25 rounded-lg transition-colors cursor-pointer shadow-xs"
             >
@@ -1016,6 +1046,7 @@ export const SongsView: React.FC<SongsViewProps> = ({
             </button>
 
             <button
+              type="button"
               onClick={() => handleBulkLanguageChange('English')}
               className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold text-sky-700 dark:text-sky-300 bg-sky-50 dark:bg-sky-950/80 hover:bg-sky-100 dark:hover:bg-sky-900/60 border border-sky-200 dark:border-sky-800 rounded-lg transition-colors cursor-pointer shadow-xs"
               title="Set selected song(s) language to English"
@@ -1025,6 +1056,7 @@ export const SongsView: React.FC<SongsViewProps> = ({
             </button>
 
             <button
+              type="button"
               onClick={() => handleBulkLanguageChange('Tagalog')}
               className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold text-amber-700 dark:text-amber-300 bg-amber-50 dark:bg-amber-950/80 hover:bg-amber-100 dark:hover:bg-amber-900/60 border border-amber-200 dark:border-amber-800 rounded-lg transition-colors cursor-pointer shadow-xs"
               title="Set selected song(s) language to Tagalog"
@@ -1034,6 +1066,7 @@ export const SongsView: React.FC<SongsViewProps> = ({
             </button>
 
             <button
+              type="button"
               onClick={() => handleBulkLanguageChange('Multi-lingual')}
               className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold text-purple-700 dark:text-purple-300 bg-purple-50 dark:bg-purple-950/80 hover:bg-purple-100 dark:hover:bg-purple-900/60 border border-purple-200 dark:border-purple-800 rounded-lg transition-colors cursor-pointer shadow-xs"
               title="Set selected song(s) language to Multi-lingual"
@@ -1043,6 +1076,7 @@ export const SongsView: React.FC<SongsViewProps> = ({
             </button>
 
             <button
+              type="button"
               onClick={() => handleBulkVersionTypeChange('original')}
               className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold text-emerald-700 dark:text-emerald-300 bg-emerald-50 dark:bg-emerald-950/80 hover:bg-emerald-100 dark:hover:bg-emerald-900/60 border border-emerald-200 dark:border-emerald-800 rounded-lg transition-colors cursor-pointer shadow-xs"
               title="Set selected song(s) status to ORIGINAL"
@@ -1052,6 +1086,7 @@ export const SongsView: React.FC<SongsViewProps> = ({
             </button>
 
             <button
+              type="button"
               onClick={() => handleBulkVersionTypeChange('cover')}
               className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold text-purple-700 dark:text-purple-300 bg-purple-50 dark:bg-purple-950/80 hover:bg-purple-100 dark:hover:bg-purple-900/60 border border-purple-200 dark:border-purple-800 rounded-lg transition-colors cursor-pointer shadow-xs"
               title="Set selected song(s) status to COVER"
@@ -1074,6 +1109,7 @@ export const SongsView: React.FC<SongsViewProps> = ({
             </button>
 
             <button
+              type="button"
               onClick={() => {
                 const selectedSongs = songs.filter((s) => selectedIds.has(s.id));
                 handleRequestDelete(selectedSongs);
@@ -1083,9 +1119,17 @@ export const SongsView: React.FC<SongsViewProps> = ({
               <Trash2 className="w-3.5 h-3.5" />
               <span>Delete Selected ({selectedCount})</span>
             </button>
+
+            <button
+              type="button"
+              onClick={clearSelection}
+              className="text-xs font-semibold text-slate-500 dark:text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 underline cursor-pointer ml-1 px-1.5 py-1"
+            >
+              Clear
+            </button>
           </div>
-        )}
-      </div>
+        </div>
+      )}
 
       {/* Song Cards List */}
       <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
@@ -1142,21 +1186,31 @@ export const SongsView: React.FC<SongsViewProps> = ({
             return (
               <div
                 key={song.id}
+                {...getItemGestureProps(song.id, idx)}
                 className={`p-4 rounded-2xl wwcf-glass-card transition-all flex flex-col justify-between space-y-3 card-hover-polish ${
                   selected
-                    ? 'border-[#1b75bc] dark:border-[#54b0e2] bg-[#f0f7fc]/70 dark:bg-[#0f2b44]/60 shadow-xs'
+                    ? 'border-[#1b75bc] dark:border-[#54b0e2] ring-1 ring-[#1b75bc]/35 dark:ring-[#54b0e2]/40 bg-[#f0f7fc]/70 dark:bg-[#0f2b44]/60 shadow-xs'
                     : 'shadow-xs hover:border-slate-300 dark:hover:border-white/20'
                 }`}
               >
-                {/* Top Row: Checkbox + Thumbnail + Details */}
-                <div className="flex items-start gap-3">
-                  {/* Select Checkbox */}
-                  <input
-                    type="checkbox"
-                    checked={selected}
-                    onChange={(e) => toggleSelect(song.id, idx, e)}
-                    className="w-4 h-4 rounded border-slate-300 dark:border-slate-600 text-[#1b75bc] focus:ring-[#1b75bc] cursor-pointer shrink-0 mt-1"
-                  />
+                {/* Top Row: Conditional Selection Checkbox + Thumbnail + Details */}
+                <div className="flex items-start">
+                  {/* Accessible checkbox: visually hidden & zero-gap at 0 selected, reveals on focus or selection mode */}
+                  <div
+                    className={
+                      isSelectionMode
+                        ? 'shrink-0 mt-1 mr-3 flex items-center'
+                        : 'sr-only focus-within:not-sr-only focus-within:shrink-0 focus-within:mt-1 focus-within:mr-3 focus-within:flex focus-within:items-center'
+                    }
+                  >
+                    <input
+                      type="checkbox"
+                      checked={selected}
+                      aria-label={`Select song ${song.title}`}
+                      onChange={(e) => toggleSelect(song.id, idx, e)}
+                      className="w-4 h-4 rounded border-slate-300 dark:border-slate-600 text-[#1b75bc] focus:ring-2 focus:ring-[#1b75bc] cursor-pointer"
+                    />
+                  </div>
 
                   <div className="flex items-start gap-3 flex-1 min-w-0">
                     {song.thumbnailUrl ? (
@@ -1186,9 +1240,17 @@ export const SongsView: React.FC<SongsViewProps> = ({
                     <div className="min-w-0 flex-1 space-y-1">
                       <div className="flex items-start justify-between gap-2">
                         <div className="min-w-0 flex-1">
-                          <h3 className="text-sm sm:text-base font-extrabold text-slate-900 dark:text-slate-100 truncate">
-                            {song.title}
-                          </h3>
+                          <div className="flex items-center gap-2 min-w-0">
+                            <h3 className="text-sm sm:text-base font-extrabold text-slate-900 dark:text-slate-100 truncate">
+                              {song.title}
+                            </h3>
+                            {selected && (
+                              <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md text-[10px] font-bold uppercase tracking-wide bg-[#1b75bc]/15 dark:bg-[#54b0e2]/20 text-[#1b75bc] dark:text-[#54b0e2] border border-[#1b75bc]/30 shrink-0">
+                                <Check className="w-2.5 h-2.5" aria-hidden="true" />
+                                <span>Selected</span>
+                              </span>
+                            )}
+                          </div>
                           <p className="text-xs sm:text-sm font-semibold text-slate-500 dark:text-slate-400 truncate mt-0.5">
                             {song.artist || 'Unknown Artist'}
                           </p>

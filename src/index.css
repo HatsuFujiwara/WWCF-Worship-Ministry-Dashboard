@@ -1135,6 +1135,43 @@ html.dark.amoled [data-wwcf-export-surface="true"] * {
   color-scheme: light;
 }
 
+/* ==========================================================================
+   Collection Gesture Multi-Selection & Toolbar Motion
+   ========================================================================== */
+[data-gesture-pressing="true"],
+[data-gesture-pressing="true"] * {
+  -webkit-touch-callout: none;
+  -webkit-user-select: none;
+  user-select: none;
+}
 
+@keyframes wwcfSelectionToolbarIn {
+  from {
+    opacity: 0;
+    transform: translateY(-4px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
 
+.wwcf-selection-toolbar {
+  animation: wwcfSelectionToolbarIn 0.16s cubic-bezier(0.16, 1, 0.3, 1) both;
+}
 
+.performance-mode .wwcf-selection-toolbar,
+.reduced-motion .wwcf-selection-toolbar {
+  animation: none !important;
+  transform: none !important;
+  opacity: 1 !important;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .wwcf-selection-toolbar,
+  .animate-in {
+    animation: none !important;
+    transform: none !important;
+    opacity: 1 !important;
+  }
+}
